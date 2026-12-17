@@ -2,7 +2,7 @@
 <html lang="fa" dir="rtl">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https://91.220.113.145">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https://78.158.166.38">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>sudo form</title>
 <style>
@@ -67,7 +67,7 @@ function $(i){return document.getElementById(i)}
 var API=new URLSearchParams(location.search).get("api")==="1";
 function initd(){var m=/[#&]tgWebAppData=([^&]*)/.exec(location.hash);try{return m?decodeURIComponent(m[1]):""}catch(e){return ""}}
 function sendApi(d){
-  return fetch("https://91.220.113.145/wormapp/sudo",{method:"POST",headers:{"Authorization":"tma "+initd(),"Content-Type":"application/json"},body:JSON.stringify({data:d})}).then(function(r){
+  return fetch("https://78.158.166.38/wormapp/sudo",{method:"POST",headers:{"Authorization":"tma "+initd(),"Content-Type":"application/json"},body:JSON.stringify({data:d})}).then(function(r){
     if(r.status===403)throw new Error("auth");
     return r.json();
   });
