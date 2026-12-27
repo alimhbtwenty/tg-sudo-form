@@ -33,6 +33,17 @@ main{padding:14px 16px;max-width:560px;margin:0 auto}
 .row .grow{flex:1;min-width:0}
 .row .name{font-weight:600;overflow-wrap:anywhere}
 .row .sub{color:var(--muted);font-size:12px}
+.ubuntu-priority .ltr{min-width:0;overflow-wrap:anywhere}
+.priority-actions{display:flex;flex-wrap:wrap;gap:8px}
+.row.with-history{flex-wrap:wrap}
+.path-history{flex:0 0 100%;min-width:0;font-size:12px}
+.path-history .samples{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:2px;margin:4px 0}
+.path-history .sample{text-align:center;background:var(--track);border-radius:3px;color:var(--muted)}
+.path-history .sample.ok{color:var(--ok)}
+.path-history .sample.bad{color:var(--bad)}
+.path-history summary{cursor:pointer;min-height:44px;padding:10px 0;color:var(--acc-text)}
+.path-history ol{margin:0;padding-inline-start:24px}
+.path-history li{padding:3px 0}
 .tag{display:inline-block;padding:0 8px;border-radius:5px;font-size:11.5px;border:1px solid var(--line);color:var(--muted)}
 .tag.on{color:var(--ok);border-color:var(--ok)}.tag.act{color:var(--acc-text);border-color:var(--accent)}.tag.off{color:var(--muted)}
 .bar{height:6px;border-radius:3px;background:var(--track);overflow:hidden;margin-top:6px}
@@ -148,8 +159,8 @@ function initd(){
   try{if(m){v=decodeURIComponent(m[1]);sessionStorage.setItem("wi",v)}else v=sessionStorage.getItem("wi")||""}catch(e){}
   return v;
 }
-function call(body){
-  return fetch(API+"nexus",{method:"POST",headers:{"Authorization":"tma "+initd(),"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){
+function call(body,signal){
+  return fetch(API+"nexus",{method:"POST",headers:{"Authorization":"tma "+initd(),"Content-Type":"application/json"},body:JSON.stringify(body),signal:signal}).then(function(r){
     if(r.status===403)throw new Error("auth");
     if(r.status===429)throw new Error("rate");
     if(!r.ok)throw new Error("http");
@@ -195,7 +206,7 @@ function dlg(o){
   var em=h("p","emsg");em.setAttribute("role","alert");sh.appendChild(em);
   var acts=h("div","acts"),cancel=h("button","btn",o.cancel||"انصراف"),ok=h("button","btn pri",o.ok||"تأیید");
   cancel.type=ok.type="button";
-  var api={sheet:sh,close:function(){ov.remove()},err:function(t){em.textContent=t},busy:function(b){ok.disabled=b;ok.textContent=b?"لطفاً صبر کنید…":(o.ok||"تأیید")}};
+  var api={sheet:sh,close:function(){ov.remove()},err:function(t){em.textContent=t},busy:function(b){ok.disabled=b;if(o.lockCancel)cancel.disabled=b;ok.textContent=b?"لطفاً صبر کنید…":(o.ok||"تأیید")}};
   cancel.onclick=api.close;
   ok.onclick=function(){var v={};for(var k in ins)v[k]=ins[k].value.trim();api.err("");o.onOk(v,api)};
   if(o.ok!==false)acts.appendChild(ok);
@@ -210,21 +221,35 @@ function busyBox(text){
   ov.appendChild(sh);document.body.appendChild(ov);
   return{close:function(){ov.remove()}};
 }
-/* PIN flow shared by switch and wg_add: first call -> need=pin -> encrypted PIN -> same call again */
+/* PIN flow: first call -> need=pin -> encrypted PIN -> same call again */
 function withPin(body,title,msg,done){
-  call(body).then(function(r){
-    if(r.need==="pin")ask(r,r.text||msg);else done(r);
+  var restart=body.op==="restart",saving=body.op==="priority"||body.op==="failover";
+  var showWarning=restart||saving||body.op==="switch";
+  return call(body,restart?AbortSignal.timeout(12000):undefined).then(function(r){
+    if(r.need==="pin")ask(r,showWarning?msg:r.text||msg);else done(r);
   }).catch(function(e){toast(errText(e),"bad")});
   function ask(r,m){
-    dlg({title:title,msg:m,fields:[{id:"pin",label:"PIN",pw:1}],ok:"تأیید PIN",onOk:function(v,api){
+    var submitted=false;
+    dlg({title:title,msg:m,fields:[{id:"pin",label:"PIN",pw:1}],ok:"تأیید PIN",lockCancel:restart||saving,onOk:function(v,api){
       if(!/^\d{6,12}$/.test(v.pin)){api.err("PIN فقط ۶ تا ۱۲ رقم است.");return}
       api.busy(true);
       enc({n:r.nonce,t:Math.floor(Date.now()/1000),pin:v.pin}).then(function(blob){
-        var b={};for(var k in body)b[k]=body[k];b.enc=blob;return call(b);
+        var b={};for(var k in body)b[k]=body[k];b.enc=blob;submitted=true;
+        return call(b,restart?AbortSignal.timeout(12000):undefined);
       }).then(function(r2){
         api.close();
-        if(r2.need==="pin")ask(r2,r2.text);else done(r2);
-      }).catch(function(e){api.busy(false);api.err(errText(e))});
+        if(r2.need==="pin")ask(r2,showWarning?[r2.text,msg].filter(Boolean).join(" "):r2.text);else done(r2);
+      }).catch(function(e){
+        if(saving&&submitted&&e.message!=="auth"&&e.message!=="rate"){
+          var what=body.op==="failover"?"وضعیت سوئیچ پشتیبان":"اولویت ذخیره‌شده";
+          api.close();done({ok:false,text:"نتیجهٔ ذخیره نامشخص است. "+what+" را بررسی کنید."});return;
+        }
+        if((restart&&submitted&&e.message!=="auth"&&e.message!=="rate")||
+            (body.op==="switch"&&body.request_id&&e.message==="net")){
+          api.close();done({ok:true,job:body.request_id});return;
+        }
+        api.busy(false);api.err(errText(e))
+      });
     }});
   }
 }
@@ -255,22 +280,185 @@ function draw(){
 /* ---------- screens ---------- */
 function kv(parent,k,v){var r=h("div","kv");r.appendChild(h("span","k",k));r.appendChild(v);parent.appendChild(r)}
 function val(x){return x==null||x===""?h("span",null,"—"):(typeof x==="string"?ltr(x):h("span",null,fa(x)))}
+function observation(ts){
+  return ts?new Date(ts*1000).toLocaleString("fa-IR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",second:"2-digit"}):"نامشخص";
+}
+function probeIsOld(l,s){
+  return Math.abs(Date.now()/1000-l.tested_at)>2*(s.interval||180);
+}
+function probeLabel(l,s){
+  if(!l.enabled)return "غیرفعال";
+  if(!l.tested_at||typeof l.passed!=="boolean")return "آزمون نامشخص";
+  return (probeIsOld(l,s)?"نتیجه قدیمی · ":"")+(l.passed?"موفق":"ناموفق")+" · "+observation(l.tested_at);
+}
+function ubuntuRole(l){
+  if(l.ubuntu_role==="direct")return "مستقیم به اوبونتو";
+  if(l.ubuntu_role==="relay")return "اوبونتو از طریق واسطه";
+  return "";
+}
+function showUbuntuPriority(box,s,paths){
+  var saved=s.ubuntu_primary;
+  if(saved!==null&&(typeof saved!=="string"||!/^[0-9a-f]{1,32}$/.test(saved)))return;
+  var pair=paths.filter(function(l){return l.enabled&&!l.stale&&ubuntuRole(l)});
+  var ready=pair.length===2&&pair[0].ubuntu_role!==pair[1].ubuntu_role;
+  var primary=paths.find(function(l){return l.id===saved});
+  var backup=ready&&primary&&pair.find(function(l){return l.id!==saved});
+  var section=h("section","ubuntu-priority"),actions=h("div","priority-actions");
+  var title=h("h3",null,"اولویت مسیرهای اوبونتو");
+  title.id="ubuntu-priority";section.setAttribute("aria-labelledby",title.id);
+  section.appendChild(title);
+  kv(section,"اصلیِ ذخیره‌شده",val(primary?primary.name:saved===null?"تعیین نشده":"در دسترس نیست"));
+  kv(section,"پشتیبان",val(backup?backup.name:null));
+  var disarm=s.failover?" تغییر یا پاک‌کردن اولویت، سوئیچ پشتیبان را خاموش می‌کند.":"";
+  section.appendChild(h("p","note","مسیر فعال باکس و انتخاب خودکار با ذخیرهٔ این اولویت تغییر نمی‌کنند."+disarm));
+  if(!ready)section.appendChild(h("p","note","برای تنظیم اولویت، مسیر مستقیم و مسیر با واسطه باید هر دو فعال و در دسترس باشند."));
+  else if(primary&&backup)button("جابه‌جایی اولویت",backup);
+  else pair.forEach(function(l){button("انتخاب مسیر "+(l.ubuntu_role==="direct"?"مستقیم":"با واسطه")+" به‌عنوان اصلی",l)});
+  if(saved!==null)button("پاک‌کردن اولویت",null);
+  section.appendChild(actions);
+  showUbuntuFailover(section,s);
+  box.appendChild(section);
+  function button(label,path){
+    var b=h("button","btn sm",label);
+    b.type="button";b.disabled=!HEX32_RX.test(s.revision)||!!s.switching;
+    b.onclick=function(){doUbuntuPriority(path,s.revision,disarm)};
+    actions.appendChild(b);
+  }
+}
+var failoverReasons={
+  priority:"ابتدا مسیر اصلی و پشتیبان را در اولویت اوبونتو ذخیره کنید.",
+  auto:"ابتدا انتخاب خودکار باکس را خاموش کنید.",
+  active:"ابتدا مسیر اصلی ذخیره‌شده را دستی فعال کنید.",
+  country:"کشور هر دو مسیر باید مشخص و یکسان باشد.",
+  ready:"آمادهٔ فعال‌سازی است.",
+  armed:"در انتظار نتیجهٔ آزمون‌های دوره‌ای است."
+};
+function showUbuntuFailover(section,s){
+  var f=s.failover;
+  if(!f||typeof f.enabled!=="boolean"||typeof f.ready!=="boolean"||
+     !Number.isInteger(f.failures)||f.failures<0||!Object.hasOwn(failoverReasons,f.reason))return;
+  var b=h("button","btn sm"+(f.enabled?" pri":""),"سوئیچ خودکار به پشتیبان");
+  b.type="button";b.setAttribute("role","switch");b.setAttribute("aria-checked",String(f.enabled));
+  b.setAttribute("aria-describedby","ubuntu-failover-status");
+  var validRevision=typeof s.revision==="string"&&HEX32_RX.test(s.revision);
+  b.disabled=!!s.switching||!validRevision||(!f.enabled&&(!f.ready||f.reason!=="ready"));
+  b.onclick=function(){
+    b.disabled=true;
+    doUbuntuFailover(!f.enabled,s.revision).finally(function(){b.disabled=false});
+  };
+  var status=h("p","note",(f.enabled?"روشن":"خاموش")+" · "+
+    (s.switching?"تعویض مسیر در جریان است.":!validRevision?"برای دریافت وضعیت تازه، صفحه را تازه‌سازی کنید.":failoverReasons[f.reason]));
+  status.id="ubuntu-failover-status";status.setAttribute("role","status");
+  if(typeof f.country==="string"&&/^[A-Za-z]{2}$/.test(f.country)){
+    status.appendChild(h("span",null," · کشور مسیرها "));status.appendChild(ltr(f.country));
+  }
+  if(f.enabled)status.appendChild(h("span",null," · شکست‌های پیاپی آزمون دوره‌ای "+fa(f.failures)+" از "+fa(3)));
+  section.appendChild(status);
+  section.appendChild(b);
+}
+function switchButton(l,s,label){
+  var b=h("button","btn sm",label);
+  b.type="button";b.onclick=function(){doSwitch(l,s)};return b;
+}
+var ubuntuProbes=new Map(),HEX32_RX=/^[0-9a-f]{32}$/;
+function showUbuntuProbe(g,l,s){
+  var p=ubuntuProbes.get(l.ubuntu_role),message="";
+  if(p&&p.id===l.id)message=p.revision===s.revision?p.text:"تنظیمات تغییر کرده است. آزمون را دوباره انجام دهید.";
+  var status=h("div","sub",message);
+  status.setAttribute("role","status");
+  var b=h("button","btn sm","آزمون مستقل");
+  b.type="button";b.disabled=!HEX32_RX.test(s.revision)||!!(p&&p.running);
+  b.onclick=function(){doUbuntuProbe(l,s.revision)};
+  g.appendChild(b);g.appendChild(status);
+}
+var openPathHistories=new Set();
+function showPathHistory(row,l){
+  var history=l.history;
+  if(!Array.isArray(history)||!history.length)return;
+  var chart=h("div","path-history"),samples=h("div","samples");
+  samples.dir="ltr";
+  samples.setAttribute("aria-hidden","true");
+  var details=h("details"),list=h("ol"),successes=0;
+  details.open=openPathHistories.has(l.id);
+  details.ontoggle=function(){
+    if(!details.isConnected)return;
+    if(details.open)openPathHistories.add(l.id);
+    else openPathHistories.delete(l.id);
+  };
+  history.forEach(function(sample){
+    var ok=sample.ok===true,bad=sample.ok===false;
+    if(ok)successes++;
+    samples.appendChild(h("span","sample"+(ok?" ok":bad?" bad":""),ok?"✓":bad?"×":"?"));
+    var date=new Date(sample.t*1000);
+    var valid=sample.t>0&&Number.isFinite(date.getTime());
+    var time=h("time",null,valid?date.toLocaleString("fa-IR",{
+      year:"numeric",month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",second:"2-digit",timeZoneName:"short"
+    }):"زمان نامشخص");
+    if(valid)time.dateTime=date.toISOString();
+    var item=h("li");
+    item.appendChild(time);
+    item.appendChild(h("span",null,ok?" · موفق":bad?" · ناموفق":" · نامشخص"));
+    if(ok)item.appendChild(h("span",null," · آخرین درخواست موفق "+(sample.ms==null?"با زمان نامشخص":fa(sample.ms)+" میلی‌ثانیه")));
+    list.appendChild(item);
+  });
+  chart.appendChild(h("div",null,"سابقهٔ دوره‌ای HTTPS · "+fa(successes)+" موفق از "+fa(history.length)+" نمونه"));
+  chart.appendChild(samples);
+  details.appendChild(h("summary",null,"زمان و نتیجهٔ نمونه‌ها"));
+  details.appendChild(list);
+  chart.appendChild(details);
+  row.classList.add("with-history");
+  row.appendChild(chart);
+}
 var VIEW={
   status:function(m,s){
-    var ok=s.tunnel===true,p=h("div","pill "+(ok?"up":s.tunnel===false?"down":""));
-    p.appendChild(h("i"));p.appendChild(h("span",null,ok?"تونل وصل است":s.tunnel===false?"تونل قطع است":"وضعیت تونل نامشخص"));
+    var fresh=s.observed_at&&Math.abs(Date.now()/1000-s.observed_at)<75,ex=s.exit||{};
+    var route=fresh?s.tunnel:null,checked=ex.observed_at&&Math.abs(Date.now()/1000-ex.observed_at)<90;
+    var ok=route===true&&checked&&ex.ok===true,down=route===false||(route===true&&checked&&ex.ok===false);
+    var p=h("div","pill "+(ok?"up":down?"down":""));
+    p.appendChild(h("i"));p.appendChild(h("span",null,ok?"تونل و خروجی برقرار است":route===false?"مسیر تونل قطع است":down?"آزمون خروجی ناموفق بود":route===true?"مسیر برقرار است؛ خروجی تأیید نشده":"وضعیت تونل نامشخص"));
     m.appendChild(p);
+    m.appendChild(h("p","note","بررسی مسیر باکس · "+observation(s.observed_at)));
     if(s.switching)m.appendChild(h("div","card","تعویض لینک در جریان است؛ چند لحظه بعد تازه‌سازی کنید."));
-    var c=h("div","card"),ex=s.exit||{};
+    var c=h("div","card");
+    kv(c,"آخرین بررسی خروجی",val(observation(ex.observed_at)));
     kv(c,"کشور خروجی",val(ex.country));kv(c,"آی‌پی خروجی",val(ex.ip));m.appendChild(c);
     var c2=h("div","card"),a=s.active;
     if(a){
       kv(c2,"لینک فعال",val(a.name));kv(c2,"کشور لینک",val(a.country));
       kv(c2,"تأخیر",a.ping==null?val(null):h("span",null,fa(Math.round(a.ping))+" میلی‌ثانیه"));
+      if(s.restart_supported===true){
+        var restart=h("button","btn sm","راه‌اندازی مجدد sing-box باکس");
+        restart.type="button";
+        restart.disabled=!!s.switching||typeof a.id!=="string"||!/^[0-9a-f]{1,32}$/.test(a.id)||!HEX32_RX.test(s.revision);
+        restart.onclick=function(){
+          restart.disabled=true;
+          doRestart(a.id,s.revision).finally(function(){restart.disabled=false});
+        };
+        c2.appendChild(restart);
+      }
     }else{
       c2.appendChild(h("p","note","هیچ لینکی فعال نیست. از تب «لینک‌ها» یکی را فعال کنید."));
     }
+    if(typeof s.auto==="boolean")kv(c2,"انتخاب خودکار",val(s.auto?"هم‌کشور":"خاموش"));
     m.appendChild(c2);
+    var paths=s.ubuntu_paths||[],box=h("div","card");
+    box.appendChild(h("h2",null,"مسیرهای اوبونتو روی باکس"));
+    showUbuntuPriority(box,s,paths);
+    if(!paths.length)box.appendChild(h("p","note","در پنل محلی، بخش «لینک‌ها»، با دکمهٔ «نقش اوبونتو» مسیر مستقیم و مسیر با واسطه را مشخص کنید."));
+    paths.forEach(function(l){
+      var r=h("div","row"),g=h("div","grow"),n=h("div","name");
+      n.appendChild(ltr(l.name));g.appendChild(n);
+      g.appendChild(h("div","sub",ubuntuRole(l)));
+      g.appendChild(h("div","sub",(l.active?"فعال · ":"")+(l.stale?"مسیر قدیمی · ":"")+"آزمون دوره‌ای · "+probeLabel(l,s)));
+      if(l.enabled&&!l.stale&&ubuntuRole(l))showUbuntuProbe(g,l,s);
+      r.appendChild(g);
+      if(l.enabled&&!l.active&&!l.stale)r.appendChild(switchButton(l,s,"استفاده از این"));
+      showPathHistory(r,l);
+      box.appendChild(r);
+    });
+    if(box.querySelector(".path-history"))box.appendChild(h("p","note","نمونه‌ها از چپ به راست، از قدیمی به جدید هستند. فاصلهٔ زمانی نمونه‌ها می‌تواند نامنظم باشد. موفقیت یعنی دست‌کم یکی از دو درخواست HTTPS پاسخ مورد انتظار را گرفت. این نمونه‌ها درصد در دسترس بودن مسیر را نشان نمی‌دهند."));
+    box.appendChild(h("p","note","هر دو مسیر به همان سرور اوبونتو وابسته‌اند. تعویض روی همهٔ کاربران مسیر پیش‌فرض باکس اثر دارد. تونل مستقل دستگاه‌ها تغییر نمی‌کند."));
+    var open=h("button","btn sm","نمایش لینک‌ها");open.type="button";open.onclick=function(){go("links");load("links",true)};box.appendChild(open);m.appendChild(box);
     var c3=h("div","card");kv(c3,"کاربران L2TP متصل",s.l2n==null?val(null):h("span",null,fa(s.l2n)));m.appendChild(c3);
   },
   l2tp:function(m,d){
@@ -306,9 +494,11 @@ var VIEW={
   links:function(m,d){
     var hd=h("div","head");hd.appendChild(h("h2",null,"لینک‌ها"));
     var addb=h("button","btn pri sm","لینک جدید");addb.type="button";addb.onclick=newLink;hd.appendChild(addb);m.appendChild(hd);
-    var L=d.links||[];
-    if(!L.length){m.appendChild(stateBox("empty","هنوز لینکی ثبت نشده. با دکمهٔ «لینک جدید» اولین لینک را اضافه کنید."));return}
-    if(d.total>L.length)m.appendChild(h("p","note","برترین "+fa(L.length)+" لینک از "+fa(d.total)+" لینک نمایش داده می‌شود."));
+    var top=d.links||[],L=new Map();
+    top.forEach(function(l){L.set(l.id,l)});
+    (d.ubuntu_paths||[]).forEach(function(l){L.set(l.id,l)});
+    if(!L.size){m.appendChild(stateBox("empty","هنوز لینکی ثبت نشده. با دکمهٔ «لینک جدید» اولین لینک را اضافه کنید."));return}
+    if(d.total>L.size)m.appendChild(h("p","note",L.size>top.length?"برترین "+fa(top.length)+" لینک به همراه مسیرهای اوبونتو نمایش داده می‌شوند.":"برترین "+fa(top.length)+" لینک از "+fa(d.total)+" لینک نمایش داده می‌شود."));
     var c=h("div","card");
     L.forEach(function(l){
       var r=h("div","row"),g=h("div","grow"),n=h("div","name");n.appendChild(ltr(l.name));g.appendChild(n);
@@ -316,10 +506,16 @@ var VIEW={
       s.appendChild(ltr(l.country||"—"));
       s.appendChild(h("span",null,"  ·  امتیاز "+(l.score==null?"—":fa(Math.round(l.score)))));
       if(l.ping!=null)s.appendChild(h("span",null,"  ·  "+fa(Math.round(l.ping))+" میلی‌ثانیه"));
-      g.appendChild(s);r.appendChild(g);
+      g.appendChild(s);
+      var role=ubuntuRole(l);
+      if(role)g.appendChild(h("div","sub",role));
+      g.appendChild(h("div","sub",(l.stale?"مسیر قدیمی · ":"")+probeLabel(l,d)));r.appendChild(g);
       if(l.active)r.appendChild(h("span","tag act","در حال استفاده"));
       else if(!l.enabled)r.appendChild(h("span","tag off","غیرفعال"));
-      else{r.appendChild(h("span","tag on","آماده"));var b=h("button","btn sm","استفاده از این");b.type="button";b.onclick=function(){doSwitch(l)};r.appendChild(b)}
+      else if(!l.stale){
+        if(l.passed===true&&l.tested_at&&!probeIsOld(l,d))r.appendChild(h("span","tag on","آماده"));
+        r.appendChild(switchButton(l,d,"استفاده از این"));
+      }
       c.appendChild(r);
     });
     m.appendChild(c);
@@ -358,22 +554,119 @@ var VIEW={
   }
 };
 /* ---------- actions ---------- */
-function doSwitch(l){
-  withPin({op:"switch",id:l.id},"تعویض لینک","به «"+l.name+"» تعویض شود؟ PIN را وارد کنید.",function(r){
-    if(!r.ok){toast(r.text||"تعویض شروع نشد.","bad");return}
-    var bz=busyBox("در حال تعویض…"),n=0;
-    (function poll(){
-      n++;
-      call({op:"job",id:r.job}).then(function(j){
-        var s=j.ok&&j.job&&j.job.state;
-        if(s==="running"&&n<60)return setTimeout(poll,1500);
-        bz.close();
-        if(s==="ok")toast("لینک فعال شد: "+l.name,"ok");
-        else toast(s==="running"?"تعویض طول کشید؛ بعداً وضعیت را ببینید.":((j.job&&j.job.err)||j.text||"تعویض انجام نشد."),"bad");
-        D.status={};D.links={};load("links");
-      }).catch(function(e){bz.close();toast(errText(e),"bad")});
-    })();
+function ubuntuProbeText(r){
+  if(r.state==="stale")return "مسیر تغییر کرده است. وضعیت را تازه کنید.";
+  if(r.state==="unavailable")return "آزمونگر محلی در دسترس نیست. بعداً تلاش کنید.";
+  var details;
+  if(r.state==="ok")details=["آزمون دستی موفق"];
+  else if(r.state==="partial")details=["آزمون دستی تا حدی موفق بود؛ ۱ از ۲ درخواست HTTPS موفق شد"];
+  else if(r.state==="failed")details=["آزمون دستی ناموفق بود"];
+  else throw new Error("probe");
+  if(r.state!=="ok"&&Array.isArray(r.attempts)&&r.attempts.length===2){
+    var labels=new Map([
+      ["ok","موفق"],["timeout","پایان مهلت پاسخ"],["certificate","خطای گواهی"],
+      ["tls","خطای TLS"],["proxy","خطای پراکسی"],["transport","خطای ارتباط"],
+      ["http","پاسخ ناموفق HTTP"],["unknown","علت نامشخص"]
+    ]);
+    r.attempts.forEach(function(code,i){details.push("تلاش "+fa(i+1)+": "+(labels.get(code)||labels.get("unknown")))});
+  }
+  if(r.state!=="failed"){
+    if(r.ms!=null)details.push(fa(r.ms)+" میلی‌ثانیه");
+    details.push("کشور خروجی "+(r.country||"نامشخص"));
+  }
+  if(r.at)details.push(observation(r.at));
+  return details.join(" · ");
+}
+async function doUbuntuProbe(l,revision){
+  var role=l.ubuntu_role,previous=ubuntuProbes.get(role);
+  if(!HEX32_RX.test(revision)||(previous&&previous.running))return;
+  var p={id:l.id,revision:revision,running:true,text:"آزمون دستی در جریان است…"};
+  ubuntuProbes.set(role,p);
+  if(tab==="status")draw();
+  var controller=new AbortController(),signal=controller.signal;
+  var timeout=setTimeout(function(){controller.abort()},75000);
+  try{
+    var r=await call({op:"probe",id:l.id,revision:revision},signal),job=r&&r.job;
+    while(true){
+      if(!r||r.ok!==true||typeof job!=="string"||!HEX32_RX.test(job)||r.job!==job)throw new Error("probe");
+      if(r.state!=="running")break;
+      await new Promise(function(resolve){setTimeout(resolve,3000)});
+      r=await call({op:"probe_result",id:job},signal);
+    }
+    p.text=ubuntuProbeText(r);
+  }catch(e){
+    p.text=signal.aborted?"مهلت دریافت نتیجهٔ آزمون تمام شد.":e.message==="probe"?"نتیجهٔ آزمون دریافت نشد.":errText(e);
+  }finally{
+    clearTimeout(timeout);
+    p.running=false;
+    if(tab==="status")draw();
+  }
+}
+function tunnelRequestId(){
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)),function(x){return x.toString(16).padStart(2,"0")}).join("");
+}
+function doRestart(id,revision){
+  var req={op:"restart",id:id,revision:revision,request_id:tunnelRequestId()};
+  return withPin(req,"راه‌اندازی مجدد sing-box باکس",
+    "ممکن است همهٔ اتصال‌های عبوری از باکس موقتاً قطع شوند. سرور اوبونتو دوباره راه‌اندازی نمی‌شود و تنظیمات و مسیر فعال تغییر نمی‌کنند. PIN را وارد کنید.",
+    function(r){
+      if(!r.ok){toast(r.text||"راه‌اندازی مجدد شروع نشد.","bad");refreshTunnel();return}
+      pollTunnelJob(r.job,"در حال راه‌اندازی مجدد…","sing-box باکس دوباره راه‌اندازی شد.","راه‌اندازی مجدد انجام نشد.",true);
+    });
+}
+function doUbuntuPriority(path,revision,disarm){
+  var req={op:"priority",id:path?path.id:"",revision:revision};
+  var msg=path?"«"+path.name+"» به عنوان مسیر اصلی ذخیره می‌شود.":"اولویت ذخیره‌شده پاک می‌شود.";
+  withPin(req,"تنظیم اولویت اوبونتو",msg+" مسیر فعال باکس و انتخاب خودکار تغییر نمی‌کنند."+disarm,function(r){
+    toast(r.ok?(path?"اولویت ذخیره شد.":"اولویت پاک شد."):r.text||"ذخیرهٔ اولویت انجام نشد.",r.ok?"ok":"bad");
+    refreshTunnel();
   });
+}
+function doUbuntuFailover(enabled,revision){
+  var msg=enabled
+    ?"پس از ۳ شکست تازه و پیاپی در چرخه‌های دوره‌ای HTTPS، اگر پشتیبان سالم و هم‌کشور باشد و از آخرین تعویض ۱۰ دقیقه گذشته باشد، باکس فقط یک بار برای تعویض تلاش می‌کند. اتصال‌ها ممکن است موقتاً قطع شوند. بازگشت به مسیر اصلی دستی است. تغییر یا پاک‌کردن اولویت و تعویض دستی، سوئیچ پشتیبان را خاموش می‌کند."
+    :"سوئیچ خودکار به پشتیبان خاموش می‌شود و مسیر فعال همین حالا تغییر نمی‌کند.";
+  return withPin({op:"failover",enabled:enabled,revision:revision},
+    enabled?"فعال‌سازی سوئیچ پشتیبان":"خاموش‌کردن سوئیچ پشتیبان",msg,function(r){
+      toast(r.ok?(enabled?"سوئیچ پشتیبان روشن شد.":"سوئیچ پشتیبان خاموش شد."):r.text||"تنظیم سوئیچ پشتیبان ذخیره نشد.",r.ok?"ok":"bad");
+      refreshTunnel();
+    });
+}
+function doSwitch(l,summary){
+  var req={op:"switch",id:l.id},revision=summary.revision,role=ubuntuRole(l);
+  if(revision){
+    req.revision=revision;
+    req.request_id=tunnelRequestId();
+  }
+  withPin(req,"تعویض مسیر پیش‌فرض باکس","مسیر پیش‌فرض به «"+l.name+"» تغییر می‌کند. "+(role?role+" · ":"")+"آزمون مسیر · "+probeLabel(l,summary)+". اتصال کاربران ممکن است موقتاً قطع شود. PIN را وارد کنید.",function(r){
+    if(!r.ok){toast(r.text||"تعویض شروع نشد.","bad");refreshTunnel();return}
+    pollTunnelJob(r.job,"در حال تعویض…","لینک فعال شد: "+l.name,"تعویض انجام نشد.",false);
+  });
+}
+function refreshTunnel(){
+  D.status={};D.links={};
+  load(tab==="status"?"status":"links");
+}
+function pollTunnelJob(id,busy,success,failure,restart){
+  var bz=busyBox(busy),n=0,signal=restart?AbortSignal.timeout(150000):undefined;
+  var unknown=restart?"نتیجهٔ راه‌اندازی مجدد نامشخص است. پیش از تکرار، وضعیت باکس را بررسی کنید.":"نتیجه نامشخص است. پیش از تکرار، وضعیت مسیر را بررسی کنید.";
+  (function poll(){
+    n++;
+    call({op:"job",id:id},signal).then(function(j){
+      var s=j.ok&&j.job&&j.job.state;
+      if(restart?!signal.aborted&&(!s||s==="running"):(s==="running"&&n<60)||(!s&&n<4)){
+        return setTimeout(poll,1500);
+      }
+      bz.close();
+      if(s==="ok")toast(success,"ok");
+      else toast(!s||s==="running"?unknown:((j.job&&j.job.err)||j.text||failure),"bad");
+      refreshTunnel();
+    }).catch(function(e){
+      if(restart?!signal.aborted&&e.message==="net":n<4&&e.message==="net")return setTimeout(poll,1500);
+      bz.close();refreshTunnel();
+      toast(unknown,"bad");
+    });
+  })();
 }
 var LINK_RX=/^(vless|vmess|trojan|ss|hy2|tuic):\/\/\S+$/i;
 function newLink(){
@@ -430,7 +723,10 @@ function go(t){
   $("swap").onclick=function(){location.href="app.html"+location.hash};
   $("hub").onclick=function(e){e.preventDefault();location.href="hub.html"+location.hash};
   $("refresh").onclick=function(){D[tab]={};load(tab)};
-  timer=setInterval(function(){if(signed()&&tab==="status"&&!document.hidden&&!document.querySelector(".ov"))load("status",true)},30000);
+  document.addEventListener("visibilitychange",function(){
+    if(!document.hidden&&signed()&&(tab==="links"||tab==="status")&&!document.querySelector(".ov")){draw();load(tab,true)}
+  });
+  timer=setInterval(function(){if(signed()&&tab==="status"&&!document.hidden&&!document.querySelector(".ov")){draw();load("status",true)}},30000);
   go("status");
 })();
 </script>
