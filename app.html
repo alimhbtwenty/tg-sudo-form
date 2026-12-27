@@ -1060,7 +1060,7 @@ a.btn-swap{display:inline-flex;align-items:center;text-decoration:none}
   <symbol id="i-tool" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></symbol>
   <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></symbol>
   <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></symbol>
-  <symbol id="i-layers" viewBox="0 0 24 24"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></symbol>
+
   <symbol id="i-close" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></symbol>
 </svg>
 
@@ -1108,6 +1108,13 @@ a.btn-swap{display:inline-flex;align-items:center;text-decoration:none}
         <div class="tile-title">اجرای سریع دستور</div>
         <div class="tile-desc mono">اجرای مستقیم فرمان Bash در سرور</div>
       </button>
+      <button type="button" class="tile" data-wake onclick="act('wt_wake')">
+        <div class="tile-head">
+          <div class="tile-ic-wrap"><svg class="icon"><use href="#i-play"></use></svg></div>
+        </div>
+        <div class="tile-title">روشن کردن <bdi lang="en">WinTest</bdi></div>
+        <div class="tile-desc" lang="en">Wake-on-LAN</div>
+      </button>
       <button type="button" class="tile" onclick="act('vu_15')">
         <div class="tile-head">
           <div class="tile-ic-wrap"><svg class="icon"><use href="#i-unlock"></use></svg></div>
@@ -1129,13 +1136,6 @@ a.btn-swap{display:inline-flex;align-items:center;text-decoration:none}
         </div>
         <div class="tile-title">توقف جلسه جاری</div>
         <div class="tile-desc">پایان پردازش فعال</div>
-      </button>
-      <button type="button" class="tile" onclick="act('tn')">
-        <div class="tile-head">
-          <div class="tile-ic-wrap"><svg class="icon"><use href="#i-plus"></use></svg></div>
-        </div>
-        <div class="tile-title">tmux جدید</div>
-        <div class="tile-desc">شل جدید در پس‌زمینه</div>
       </button>
     </div>
   </div>
@@ -1190,11 +1190,19 @@ a.btn-swap{display:inline-flex;align-items:center;text-decoration:none}
   </div>
   <div class="card">
     <div class="section-label">
-      <svg class="icon-sm"><use href="#i-layers"></use></svg>
-      <span>جلسات tmux</span>
+      <svg class="icon-sm"><use href="#i-server"></use></svg>
+      <span>کنترل <bdi lang="en">WinTest</bdi></span>
     </div>
-    <div id="tmux"></div>
-    <div class="fm" id="newtmux"></div>
+    <div class="grid">
+      <button type="button" class="btn-tonal" data-wake onclick="act('wt_wake')">
+        <svg class="icon-sm" aria-hidden="true"><use href="#i-play"></use></svg>
+        <span>روشن کردن <bdi lang="en">WinTest</bdi></span>
+      </button>
+      <button type="button" class="btn-tonal" onclick="act('wt_off')">
+        <svg class="icon-sm" aria-hidden="true"><use href="#i-stop"></use></svg>
+        <span>خاموش کردن <bdi lang="en">WinTest</bdi></span>
+      </button>
+    </div>
   </div>
 </div>
 
@@ -1388,15 +1396,15 @@ function call(path,body){
     return r.json();
   });
 }
-function say(t,bad){
+function say(t,bad,pending){
   var r=$("res");if(!r)return;
   if(toastTimer){clearTimeout(toastTimer);toastTimer=null}
   if(!t){r.hidden=true;return}
   r.hidden=false;
   r.className="res toast"+(bad?" bad":"");
-  var iconId=bad?"i-alert-circle":"i-check-circle";
+  var iconId=pending?"i-clock":bad?"i-alert-circle":"i-check-circle";
   r.innerHTML='<div class="toast-body">'+svgIcon(iconId,"icon")+'<span>'+String(t)+'</span></div><div class="toast-close">'+svgIcon("i-close","icon-xs")+'</div>';
-  if(!bad){
+  if(!bad&&!pending){
     toastTimer=setTimeout(function(){r.hidden=true},4000);
   }
 }
@@ -1521,7 +1529,13 @@ function run(p,x){
   if(!OKP.test(p)){say("عملیات ممکن نیست.",true);return}
   if(busy)return;busy=true;
   var body={action:p};for(var k in(x||{}))body[k]=x[k];
-  call("act",body).then(function(r){busy=false;handle(p,r)}).catch(function(e){busy=false;fail(e)});
+  var wakeButtons=p==="wt_wake"?document.querySelectorAll("[data-wake]"):[];
+  wakeButtons.forEach(function(b){b.disabled=true;b.setAttribute("aria-busy","true")});
+  if(wakeButtons.length)say("در حال ارسال Wake-on-LAN و بررسی WinTest…",false,true);
+  call("act",body).then(function(r){handle(p,r)}).catch(fail).finally(function(){
+    busy=false;
+    wakeButtons.forEach(function(b){b.disabled=false;b.removeAttribute("aria-busy")});
+  });
 }
 function act(p){run(p)}
 function btn(txt,p,box,cls){
@@ -1574,7 +1588,7 @@ function renderSummarySkeletons(box){
   box.appendChild(h);
 
   var g=el("div","stats-grid-tiles");
-  for(var i=0;i<4;i++){
+  for(var i=0;i<3;i++){
     var c=el("div","stat-card skeleton-card");
     c.innerHTML='<div style="display:flex;justify-content:space-between;margin-bottom:8px"><div class="skeleton-circle" style="width:30px;height:30px;border-radius:50%"></div><div class="skeleton-circle" style="width:26px;height:26px;border-radius:50%"></div></div><div class="skeleton-line" style="width:65%;height:20px;margin-bottom:6px"></div><div class="skeleton-line" style="width:45%;height:12px"></div>';
     g.appendChild(c);
@@ -1616,7 +1630,7 @@ function makeStatCard(iconId,val,label,toneClass,ringHtml){
 }
 
 function render(d){
-  ["servers","sessions","tmux","newtmux","newsess","secst","secbtn","toolbtn","mainsummary"].forEach(function(i){var o=$(i);if(o)o.textContent=""});
+  ["servers","sessions","newsess","secst","secbtn","toolbtn","mainsummary"].forEach(function(i){var o=$(i);if(o)o.textContent=""});
   if($("newsess"))$("newsess").style.display="";
   updateHealthPill(d);
 
@@ -1669,7 +1683,7 @@ function render(d){
         +'</div>';
       ms.appendChild(hero);
 
-      // 2. Compact Stat Tiles (Sessions, Tmux, Vault, Sudo)
+      // 2. Compact Stat Tiles (Sessions, Vault, Sudo)
       var grid=el("div","stats-grid-tiles");
 
       // AI Sessions
@@ -1677,11 +1691,6 @@ function render(d){
       var activeSess=Array.isArray(d.sessions)?d.sessions.filter(function(x){return x.a}).length:0;
       var sessRing=sessCount>0?svgRing(activeSess>0?Math.round(activeSess/sessCount*100):100,{size:36,sw:3.5,tone:activeSess>0?"gold":"ok",valTxt:fa(sessCount)}):null;
       grid.appendChild(makeStatCard("i-cpu",Array.isArray(d.sessions)?fa(sessCount):"—","جلسات هوش مصنوعی",sessCount>0?"stat-accent":"",sessRing));
-
-      // Tmux Sessions
-      var tmuxCount=Array.isArray(d.tmux)?d.tmux.length:0;
-      var tmuxRing=tmuxCount>0?svgRing(100,{size:36,sw:3.5,tone:"gold",valTxt:fa(tmuxCount)}):null;
-      grid.appendChild(makeStatCard("i-layers",Array.isArray(d.tmux)?fa(tmuxCount):"—","نشست‌های tmux",tmuxCount>0?"stat-accent":"",tmuxRing));
 
       // Vault
       var vOpen=Array.isArray(v)&&v[0]==="u";
@@ -1778,12 +1787,12 @@ function render(d){
   var ns=$("newsess");
   if(ns){
     if(d&&Array.isArray(d.proj)&&d.proj.length){
-      var kd=sel([["c","Claude"],["g","Gemini"]]),pj=sel(d.proj.map(function(p){return[p,p]})),md=sel([["o","opus"],["s","sonnet"],["h","haiku"]]);
-      kd.addEventListener("change",function(){md.style.display=kd.value==="c"?"":"none"});
-      ns.appendChild(kd);ns.appendChild(pj);ns.appendChild(md);
+      var pj=sel(d.proj.map(function(p){return[p,p]}));
+      pj.setAttribute("aria-label","پروژهٔ جلسه");
+      ns.appendChild(pj);
       var go=el("button","btn-primary","");go.type="button";go.style.width="100%";
-      go.innerHTML=svgIcon("i-plus","icon-sm")+'<span>جلسهٔ جدید</span>';
-      go.addEventListener("click",function(){act(kd.value==="c"?"nc_"+md.value+"_"+pj.value:"ng_"+pj.value)});
+      go.innerHTML=svgIcon("i-plus","icon-sm")+'<span>جلسهٔ جدید Gemini</span>';
+      go.addEventListener("click",function(){act("ng_"+pj.value)});
       ns.appendChild(go);
     }else ns.style.display="none";
   }
@@ -1876,7 +1885,7 @@ function render(d){
     sb.appendChild(g);
   }
 
-  // TAB 4 Tools & Tmux
+  // TAB 4 Tools
   var tb=$("toolbtn");
   if(tb){
     g=el("div","grid");
@@ -1885,35 +1894,6 @@ function render(d){
     var t3=btn("درخواست sudo","su",g,"btn-tonal");t3.innerHTML=svgIcon("i-key","icon-sm")+'<span>درخواست sudo</span>';
     var t4=btn("تنظیم PIN","pn",g,"btn-tonal");t4.innerHTML=svgIcon("i-hash","icon-sm")+'<span>تنظیم PIN</span>';
     tb.appendChild(g);
-  }
-
-  var tm=$("tmux");
-  if(tm){
-    if(!d||!Array.isArray(d.tmux))empty(tm,"در دسترس نیست","i-layers");
-    else if(!d.tmux.length)empty(tm,"هیچ جلسهٔ tmux بازی وجود ندارد","i-layers");
-    else d.tmux.forEach(function(o){
-      var n=typeof o==="string"?o:o.n;
-      var r=el("div","row");
-      var nm=el("div","mono name",typeof o==="string"?n:(o.a?"["+o.a+"] ":"")+o.s);
-      if(o&&typeof o.u==="string"&&/^https:\/\/claude\.ai\//.test(o.u)){
-        var lk=el("a","agylink",o.u);lk.href=o.u;lk.target="_blank";lk.rel="noopener noreferrer";
-        lk.style.cssText="display:block;direction:ltr;text-align:left;word-break:break-all;margin-top:4px";
-        (function(u){lk.addEventListener("click",function(e){var w=window.Telegram&&window.Telegram.WebApp;if(w&&w.openLink){e.preventDefault();try{w.openLink(u)}catch(x){window.open(u,"_blank")}}})})(o.u);
-        nm.appendChild(lk);
-      }
-      r.appendChild(nm);
-      var a=el("div","acts");
-      var b=btn("بستن","tk_"+n,a,"btn-danger-tonal");
-      b.innerHTML=svgIcon("i-trash","icon-sm")+'<span>بستن</span>';
-      r.appendChild(a);
-      tm.appendChild(r);
-    });
-  }
-  if($("newtmux")){
-    var nt=$("newtmux");nt.textContent="";
-    var nb=btn("tmux جدید","tn",nt,"btn-tonal");
-    nb.innerHTML=svgIcon("i-plus","icon-sm")+'<span>tmux جدید</span>';
-    nb.style.width="100%";
   }
 }
 
@@ -1973,8 +1953,8 @@ function refresh(){
   call("state",{}).then(function(r){
     shown(r);
     var n=r.state&&r.state.notes&&r.state.notes.length?r.state.notes.join("\n"):"";
-    say(n);
-  }).catch(fail).then(function(){
+    if(!busy)say(n);
+  }).catch(function(e){if(!busy)fail(e)}).then(function(){
     b.disabled=false;
     b.classList.remove("spinning");
     b.setAttribute("aria-busy","false");
@@ -2141,7 +2121,10 @@ function goPage(p){location.href=p+location.hash}
 document.getElementById("swap-app").addEventListener("click",function(){goPage("nexus.html")});
 document.getElementById("hub-link").addEventListener("click",function(e){e.preventDefault();goPage("hub.html")});
 document.getElementById("sec-open").addEventListener("click",function(){tgOpen(WATCH_LINK)});
-if(!signed())document.getElementById("sec-fallback").hidden=false;
+if(!signed()){
+  document.getElementById("sec-fallback").hidden=false;
+  document.querySelectorAll("[data-wake]").forEach(function(b){b.disabled=true});
+}
 })();
 </script>
 </body>
