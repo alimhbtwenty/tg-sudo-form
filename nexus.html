@@ -82,6 +82,11 @@ header .btn.sm{white-space:nowrap;padding:0 10px}
 .pillx.c{color:var(--ok);border-color:var(--ok)}.pillx.d{color:var(--warn);border-color:var(--warn)}
 .toast{position:fixed;inset-inline:16px;bottom:calc(72px + env(safe-area-inset-bottom));z-index:30;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;text-align:center}
 .toast.ok{border-color:var(--ok)}.toast.bad{border-color:var(--bad)}
+.ubuntu-user .head{margin-bottom:0}.ubuntu-user .head .ltr{font-size:15px;font-weight:700}
+.ubuntu-user .kv{flex-wrap:wrap;font-size:13px}
+.ubuntu-user .priority-actions{margin-top:12px;gap:6px}
+.ubuntu-user .btn.sm{flex:auto;padding:0 8px}
+.remove-user{color:var(--bad)}
 </style>
 </head>
 <body>
@@ -223,7 +228,7 @@ function busyBox(text){
 }
 /* PIN flow: first call -> need=pin -> encrypted PIN -> same call again */
 function withPin(body,title,msg,done){
-  var restart=body.op==="restart",saving=body.op==="priority"||body.op==="failover";
+  var restart=body.op==="restart",saving=body.op==="ubuntu_wg"||body.op==="priority"||body.op==="failover";
   var showWarning=restart||saving||body.op==="switch";
   return call(body,restart?AbortSignal.timeout(12000):undefined).then(function(r){
     if(r.need==="pin")ask(r,showWarning?msg:r.text||msg);else done(r);
@@ -241,7 +246,7 @@ function withPin(body,title,msg,done){
         if(r2.need==="pin")ask(r2,showWarning?[r2.text,msg].filter(Boolean).join(" "):r2.text);else done(r2);
       }).catch(function(e){
         if(saving&&submitted&&e.message!=="auth"&&e.message!=="rate"){
-          var what=body.op==="failover"?"وضعیت سوئیچ پشتیبان":"اولویت ذخیره‌شده";
+          var what=body.op==="ubuntu_wg"?"فهرست کاربران اوبونتو":body.op==="failover"?"وضعیت سوئیچ پشتیبان":"اولویت ذخیره‌شده";
           api.close();done({ok:false,text:"نتیجهٔ ذخیره نامشخص است. "+what+" را بررسی کنید."});return;
         }
         if((restart&&submitted&&e.message!=="auth"&&e.message!=="rate")||
@@ -254,25 +259,26 @@ function withPin(body,title,msg,done){
   }
 }
 /* ---------- loading a tab ---------- */
-var OPS={status:{op:"summary"},links:{op:"links"},l2tp:{op:"l2tp"},wg:{op:"wg_list"},usage:{op:"usage"}};
+var OPS={status:{op:"summary"},links:{op:"links"},l2tp:{op:"l2tp"},wg:{op:"wg_list"},uwg:{op:"ubuntu_wg",action:"list"},usage:{op:"usage"}};
 function load(t,quiet){
   var d=D[t]=D[t]||{};
   if(d.loading)return;
   d.loading=true;
-  if(!quiet||!d.data){d.err=null;if(t===tab)draw()}
+  if(!quiet||!d.data){d.err=null;if(t===tab||(t==="uwg"&&tab==="wg"))draw()}
   call(OPS[t]).then(function(r){
     d.loading=false;
     if(!r.ok){d.err=r.text||"خطای ناشناخته.";d.data=null}
     else{d.err=null;d.data=r.data||r}
-    if(t===tab)draw();
+    if(t===tab||(t==="uwg"&&tab==="wg"))draw();
     if(t==="status"&&d.data)call({op:"l2tp"}).then(function(q){if(q.ok&&D.status&&D.status.data){D.status.data.l2n=(q.now||[]).length;if(tab==="status")draw()}}).catch(function(){});
-  }).catch(function(e){d.loading=false;d.err=errText(e);d.data=null;if(t===tab)draw()});
+  }).catch(function(e){d.loading=false;d.err=errText(e);d.data=null;if(t===tab||(t==="uwg"&&tab==="wg"))draw()});
 }
 function draw(){
   var m=$("main"),d=D[tab]||{};
   clear(m);
   Array.prototype.forEach.call($("nav").children,function(b){b.className=b.dataset.t===tab?"on":""});
   if(!signed()){m.appendChild(stateBox("err","این صفحه از دکمهٔ پایین چت بدون امضای تلگرام باز شده و نمی‌تواند هویت شما را ثابت کند. با دکمهٔ زیر از لینک امن باز کنید.","باز کردن امن",function(){tgOpen(NEXUS_LINK)}));return}
+  if(tab==="wg")showUbuntuUsers(m);
   if(d.err){m.appendChild(stateBox("err",d.err,"تلاش دوباره",function(){load(tab)}));return}
   if(!d.data){m.appendChild(stateBox("loading","در حال دریافت…"));return}
   VIEW[tab](m,d.data);
@@ -521,7 +527,7 @@ var VIEW={
     m.appendChild(c);
   },
   wg:function(m,d){
-    var hd=h("div","head");hd.appendChild(h("h2",null,"کاربران WireGuard"));
+    var hd=h("div","head");hd.appendChild(h("h2",null,"وایرگارد دفتر"));
     var add=h("button","btn pri","کاربر جدید");add.type="button";add.onclick=newClient;hd.appendChild(add);m.appendChild(hd);
     var L=d.clients||[];
     if(!L.length){m.appendChild(stateBox("empty","هنوز کاربری ساخته نشده. با دکمهٔ «کاربر جدید» اولین کاربر را بسازید."));return}
@@ -683,6 +689,76 @@ function newLink(){
       });
     }});
 }
+function wgButton(title,fn,kind){
+  var b=h("button","btn sm "+(kind||""),title);b.type="button";b.onclick=fn;return b;
+}
+function showUbuntuUsers(m){
+  var hd=h("div","head"),d=D.uwg||{};
+  hd.appendChild(h("h2",null,"اوبونتو · اتصال مستقیم"));
+  hd.appendChild(wgButton("افزودن دستگاه",newUbuntuUser,"pri"));m.appendChild(hd);
+  if(d.err){m.appendChild(stateBox("err",d.err,"تلاش دوباره",function(){load("uwg")}));return}
+  if(!d.data){m.appendChild(stateBox("loading","دریافت کاربران اوبونتو…"));return}
+  if(!d.data.clients.length){m.appendChild(stateBox("empty","هنوز دستگاهی به اوبونتو اضافه نشده است."));return}
+  d.data.clients.forEach(function(u){
+    var card=h("div","card ubuntu-user"),head=h("div","head"),title=h("div");
+    title.appendChild(ltr(u.name));head.appendChild(title);
+    var online=u.enabled&&u.handshake&&Math.abs(Date.now()/1000-u.handshake)<180;
+    head.appendChild(h("span","tag "+(online?"on":u.enabled?"act":"off"),online?"آنلاین":u.enabled?"دسترسی فعال":"دسترسی قطع"));
+    card.appendChild(head);
+    kv(card,"آدرس تونل",ltr(u.ip));
+    kv(card,"آخرین تبادل کلید",h("span",null,u.handshake?when(u.handshake):u.enabled?"هنوز متصل نشده":"—"));
+    kv(card,"دانلود / آپلود",h("span",null,bytes(u.tx)+" / "+bytes(u.rx)));
+    var actions=h("div","priority-actions");
+    function action(label,key,cls){
+      var b=wgButton(label,function(){ubuntuUser(key,u.name,label)},cls);
+      b.setAttribute("aria-label",label+" "+u.name);actions.appendChild(b);
+    }
+    action("کانفیگ و QR","conf");
+    action(u.enabled?"قطع دسترسی":"فعال کردن",u.enabled?"disable":"enable");
+    action("حذف","delete","remove-user");
+    card.appendChild(actions);m.appendChild(card);
+  });
+}
+function newUbuntuUser(){
+  dlg({title:"افزودن دستگاه به اوبونتو",msg:"نام را با حرف یا عدد انگلیسی شروع کنید. خط تیره و زیرخط هم مجاز است.",
+    fields:[{id:"name",label:"نام دستگاه (تا ۱۵ نویسه)",ph:"Laptop"}],ok:"ادامه",onOk:function(v,api){
+      if(!/^[A-Za-z0-9][A-Za-z0-9_-]{0,14}$/.test(v.name)){api.err("نام دستگاه معتبر نیست.");return}
+      api.close();ubuntuUser("add",v.name,"افزودن");
+    }});
+}
+function ubuntuUser(action,name,label){
+  var msg={add:"تمام اینترنت این دستگاه از اوبونتو عبور می‌کند.",disable:"اتصال فعلی قطع می‌شود و کانفیگ برای استفادهٔ بعدی باقی می‌ماند.",
+    enable:"دستگاه با همان کانفیگ قبلی می‌تواند متصل شود.",delete:"اتصال قطع می‌شود و کانفیگ قبلی برای همیشه از کار می‌افتد.",
+    conf:"فایل و کد QR کلید خصوصی دارند. فقط روی دستگاه خودتان استفاده کنید."};
+  withPin({op:"ubuntu_wg",action:action,name:name},label+" «"+name+"» در اوبونتو",msg[action],function(r){
+    if(!r.ok)toast(r.text||"درخواست انجام نشد.","bad");
+    else if(action==="conf"){ubuntuConfig(name,r);return}
+    else toast({add:"دستگاه اضافه شد.",disable:"دسترسی قطع شد.",enable:"دسترسی فعال شد.",delete:"دستگاه حذف شد."}[action],"ok");
+    D.uwg={};if(tab==="wg")load("uwg");
+  });
+}
+function ubuntuConfig(name,r){
+  var api=dlg({title:"کانفیگ «"+name+"»",msg:"فایل را در WireGuard وارد کنید یا کد را با دستگاه دیگر اسکن کنید.",ok:false,cancel:"بستن"});
+  var box=h("div"),actions=h("div","priority-actions");
+  if(r.qr){var img=h("img","qr");img.alt="QR اتصال "+name;img.src=r.qr;box.appendChild(img)}
+  actions.appendChild(wgButton("ذخیره فایل",function(){
+    var a=h("a"),url=URL.createObjectURL(new Blob([r.conf],{type:"text/plain"}));
+    a.download=name+".conf";a.href=url;document.body.appendChild(a);a.click();a.remove();
+    setTimeout(function(){URL.revokeObjectURL(url)},1500);
+  },"pri"));
+  actions.appendChild(wgButton("کپی کانفیگ",async function(){
+    try{await navigator.clipboard.writeText(r.conf);toast("کانفیگ کپی شد.","ok")}
+    catch(e){
+      var text=box.querySelector("textarea");
+      if(!text){text=h("textarea");text.readOnly=true;text.value=r.conf;text.setAttribute("aria-label","کانفیگ");box.appendChild(text)}
+      text.focus();text.select();api.err("کپی خودکار در دسترس نیست. متن انتخاب‌شده را کپی کنید.");
+    }
+  }));
+  box.appendChild(actions);api.sheet.insertBefore(box,api.sheet.querySelector(".emsg"));
+  function hide(){if(document.hidden){api.close();document.removeEventListener("visibilitychange",hide)}}
+  document.addEventListener("visibilitychange",hide);
+  api.sheet.querySelector(".acts button").onclick=function(){document.removeEventListener("visibilitychange",hide);api.close()};
+}
 function newClient(){
   dlg({title:"کاربر جدید WireGuard",msg:"یک نام انگلیسی برای دستگاه بنویسید (حرف، عدد، نقطه، خط تیره؛ تا ۳۲ نویسه).",
     fields:[{id:"name",label:"نام",ph:"phone-ali"}],ok:"ادامه",onOk:function(v,api){
@@ -708,7 +784,7 @@ function showQr(name,ip){
 }
 /* ---------- start ---------- */
 function go(t){
-  tab=t;draw();
+  tab=t;if(t==="wg"&&signed())load("uwg");draw();
   var d=D[t]||{};if(signed()&&!d.data&&!d.loading)load(t);
 }
 (function init(){
@@ -722,7 +798,7 @@ function go(t){
   });
   $("swap").onclick=function(){location.href="app.html"+location.hash};
   $("hub").onclick=function(e){e.preventDefault();location.href="hub.html"+location.hash};
-  $("refresh").onclick=function(){D[tab]={};load(tab)};
+  $("refresh").onclick=function(){if(tab==="wg")load("uwg");D[tab]={};load(tab)};
   document.addEventListener("visibilitychange",function(){
     if(!document.hidden&&signed()&&(tab==="links"||tab==="status")&&!document.querySelector(".ov")){draw();load(tab,true)}
   });
